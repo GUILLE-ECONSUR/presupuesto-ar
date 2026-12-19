@@ -6,8 +6,13 @@ export async function POST(req, { params }) {
   const { endpoint } = params;
   if (!OK.includes(endpoint)) return Response.json({ error: 'Endpoint no permitido' }, { status: 404 });
   if (!process.env.PRESUPUESTO_TOKEN) return Response.json({ error: 'Falta PRESUPUESTO_TOKEN' }, { status: 500 });
-  const body = await req.text();
-  const r = await fetch(`${BASE}/${endpoint}`, {
+  // "format" es parámetro de query (json|csv|zip), no del cuerpo.
+  let payload = {};
+  try { payload = await req.json(); } catch {}
+  const format = ['json', 'csv', 'zip'].includes(payload.format) ? payload.format : 'json';
+  delete payload.format;
+  const body = JSON.stringify(payload);
+  const r = await fetch(`${BASE}/${endpoint}?format=${format}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: process.env.PRESUPUESTO_TOKEN },
     body,

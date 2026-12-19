@@ -34,7 +34,7 @@ const csv = (t) => {
 const nf = (v) => Number(v).toLocaleString('es-AR', { maximumFractionDigits: 0 });
 const mm = (v) => (Math.abs(v) >= 1e6 ? (v / 1e6).toLocaleString('es-AR', { maximumFractionDigits: 2 }) + ' B' : v.toLocaleString('es-AR', { maximumFractionDigits: 0 }) + ' M');
 const call = async (ep, body) => {
-  const r = await fetch('/api/' + ep, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: 'json', ...body }) });
+  const r = await fetch('/api/' + ep, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const t = await r.text();
   let d; try { d = JSON.parse(t); } catch { if (!r.ok || !t.includes(',')) throw new Error(`HTTP ${r.status}: ${t.slice(0, 300)}`); d = csv(t); }
   if (!r.ok) throw new Error(d.error || d.message || `HTTP ${r.status}`);
