@@ -1,8 +1,11 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
+import { BarChart, Bar, LineChart, Line, Legend, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
 
-const Y = [2026, 2025, 2024, 2023, 2022, 2021, 2020];
+const Y = [2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017];
+const COL = ['#0b2239', '#74acdf', '#f6b40e', '#c2410c', '#2f855a'];
+const pc = (x) => (x == null ? '—' : (x > 0 ? '+' : '') + x.toFixed(1) + '%');
+const isNum = (c, x) => !/(_id|ejercicio|anio|mes|trimestre)/.test(c) && x !== '' && x != null && !isNaN(x);
 const G = ['credito_presupuestado', 'credito_vigente', 'credito_devengado'];
 const R = ['recurso_inicial', 'recurso_vigente', 'recurso_ingresado_percibido'];
 // Vistas: endpoint + columnas. La última columna numérica "main" alimenta el gráfico.
@@ -43,32 +46,44 @@ const call = async (ep, body) => {
 
 export default function Home() {
   const [view, setView] = useState('Recursos por tipo');
+  const [mode, setMode] = useState('Un año');
   const [year, setYear] = useState(2025);
+  const [year2, setYear2] = useState(2024);
+  const [from, setFrom] = useState(2019);
   const [rows, setRows] = useState([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [free, setFree] = useState(JSON.stringify({ ep: 'recurso', body: { ejercicios: [2025], columns: ['tipo_desc', 'recurso_ingresado_percibido'], order: [{ column: 'recurso_ingresado_percibido', order: 'desc' }] } }, null, 2));
-  const v = VIEWS[view];
+  const custom = view === 'Consulta libre';
+  const v = VIEWS[view] || VIEWS['Recursos por tipo'];
+  const label = v.ep === 'recurso' ? 'Percibido' : 'Devengado';
+  const ys = mode === 'Un año' ? [year] : mode === 'Comparar' ? [year, year2] : Array.from({ length: 2026 - from + 1 }, (_, i) => from + i);
 
   useEffect(() => {
+    if (custom) return;
     let off = false;
     setBusy(true); setErr('');
-    call(v.ep, { title: view, ejercicios: [year], columns: v.cols })
+    const cols = mode === 'Un año' ? v.cols : ['ejercicio_presupuestario', v.label, v.plan, v.main];
+    call(v.ep, { title: view, ejercicios: ys, columns: cols })
       .then((d) => !off && setRows(d))
       .catch((e) => !off && (setErr(e.message), setRows([])))
       .finally(() => !off && setBusy(false));
     return () => { off = true; };
-  }, [view, year]);
+  }, [view, mode, year, year2, from]);
 
-  const { data, tot } = useMemo(() => {
-    const agg = {};
+  // Agrega por categoría y ejercicio: by[nombre][año] = {main, plan}
+  const { by, tot, names } = useMemo(() => {
+    const by = {}, tot = {};
     rows.forEach((r) => {
-      const k = r[v.label] ?? '—';
-      agg[k] = agg[k] || { name: k, main: 0, plan: 0 };
-      agg[k].main += Number(r[v.main]) || 0; agg[k].plan += Number(r[v.plan]) || 0;
+      const k = r[v.label] ?? '—', y = String(r.ejercicio_presupuestario ?? year);
+      const m = Number(r[v.main]) || 0, p = Number(r[v.plan]) || 0;
+      by[k] = by[k] || {}; by[k][y] = by[k][y] || { main: 0, plan: 0 };
+      by[k][y].main += m; by[k][y].plan += p;
+      tot[y] = tot[y] || { main: 0, plan: 0 }; tot[y].main += m; tot[y].plan += p;
     });
-    const data = Object.values(agg).sort((a, b) => b.main - a.main);
-    return { data, tot: data.reduce((s, d) => ({ main: s.main + d.main, plan: s.plan + d.plan }), { main: 0, plan: 0 }) };
+    
+    const names = Object.keys(by).sort((a, b) => Math.max(...Object.values(by[b]).map((x) => x.main)) - Math.max(...Object.values(by[a]).map((x) => x.main)));
+    return { by, tot, names };
   }, [rows, v]);
 
   const runFree = async () => {
@@ -76,36 +91,77 @@ export default function Home() {
     try { const j = JSON.parse(free); setRows(await call(j.ep, j.body)); setView('Consulta libre'); }
     catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
+
+  const A = String(year), B = String(year2);
+  const cmp = names.map((n) => { const a = by[n][A]?.main || 0, b = by[n][B]?.main || 0; return { name: n, a, b, d: a - b, pct: b ? ((a - b) / b) * 100 : null }; });
+  const Y0 = ys.map(String);
+  const top5 = names.slice(0, 5);
+  const serTot = Y0.map((y) => ({ y, Vigente: tot[y]?.plan || 0, [label]: tot[y]?.main || 0 }));
+  const serCat = Y0.map((y) => Object.fromEntries([['y', y], ...top5.map((n) => [n.slice(0, 40), by[n]?.[y]?.main || 0])]));
+  const ready = !custom && !busy && names.length > 0;
   const cols = rows[0] ? Object.keys(rows[0]) : [];
-  const custom = view === 'Consulta libre';
+  const Sel = ({ val, set }) => <select value={val} onChange={(e) => set(+e.target.value)}>{Y.map((y) => <option key={y}>{y}</option>)}</select>;
+  const axis = <><XAxis dataKey="y" /><YAxis tickFormatter={mm} width={70} /><Tooltip formatter={(x) => '$ ' + nf(x) + ' M'} /><Legend /></>;
 
   return (<>
-    <header><h1>Presupuesto Nacional Argentino</h1><p>Recursos y gastos según Presupuesto Abierto · montos en pesos corrientes (M = millones, B = billones; la API los informa en millones)</p></header>
+    <header><h1>Presupuesto Nacional Argentino</h1><p>Recursos y gastos según Presupuesto Abierto · pesos corrientes (sin ajustar por inflación) · M = millones, B = billones</p></header>
     <main>
       <div className="bar">
         {Object.keys(VIEWS).map((k) => <button key={k} className="tab" aria-pressed={k === view} onClick={() => setView(k)}>{k}</button>)}
         <button className="tab" aria-pressed={custom} onClick={() => setView('Consulta libre')}>Consulta libre</button>
-        {!custom && <select value={year} onChange={(e) => setYear(+e.target.value)} aria-label="Ejercicio">{Y.map((y) => <option key={y}>{y}</option>)}</select>}
       </div>
+      {!custom && <div className="bar">
+        {['Un año', 'Comparar', 'Serie histórica'].map((m) => <button key={m} className="tab" aria-pressed={m === mode} onClick={() => setMode(m)}>{m}</button>)}
+        {mode !== 'Serie histórica' && <Sel val={year} set={setYear} />}
+        {mode === 'Comparar' && <><span className="mute">vs</span><Sel val={year2} set={setYear2} /></>}
+        {mode === 'Serie histórica' && <><span className="mute">desde</span><Sel val={from} set={setFrom} /></>}
+      </div>}
       {busy && <p className="mute">Cargando…</p>}
       {err && <p className="err">{err}</p>}
-      {!custom && !busy && data.length > 0 && <>
+
+      {ready && mode === 'Un año' && <>
         <div className="kpis">
-          <div className="card kpi"><b>{mm(tot.plan)}</b><span>Vigente / presupuestado</span></div>
-          <div className="card kpi"><b>{mm(tot.main)}</b><span>{v.ep === 'recurso' ? 'Percibido' : 'Devengado'}</span></div>
-          <div className="card kpi"><b>{tot.plan ? ((tot.main / tot.plan) * 100).toFixed(1) + '%' : '—'}</b><span>Ejecución</span></div>
+          <div className="card kpi"><b>{mm(tot[A]?.plan || 0)}</b><span>Vigente / presupuestado</span></div>
+          <div className="card kpi"><b>{mm(tot[A]?.main || 0)}</b><span>{label}</span></div>
+          <div className="card kpi"><b>{tot[A]?.plan ? ((tot[A].main / tot[A].plan) * 100).toFixed(1) + '%' : '—'}</b><span>Ejecución</span></div>
         </div>
         <div className="card"><div style={{ height: 420 }}><ResponsiveContainer>
-          <BarChart data={data.slice(0, 12)} layout="vertical" margin={{ left: 20 }}>
+          <BarChart data={names.slice(0, 12).map((n) => ({ name: n, plan: by[n][A]?.plan, main: by[n][A]?.main }))} layout="vertical" margin={{ left: 20 }}>
             <XAxis type="number" tickFormatter={mm} /><YAxis type="category" dataKey="name" width={220} tick={{ fontSize: 11 }} />
             <Tooltip formatter={(x) => '$ ' + nf(x) + ' M'} />
-            <Bar dataKey="plan" name="Vigente" fill="#c9d8e8" /><Bar dataKey="main" name={v.ep === 'recurso' ? 'Percibido' : 'Devengado'} fill="#0b2239" />
+            <Bar dataKey="plan" name="Vigente" fill="#c9d8e8" /><Bar dataKey="main" name={label} fill="#0b2239" />
           </BarChart></ResponsiveContainer></div></div>
       </>}
+
+      {ready && mode === 'Comparar' && <>
+        <div className="kpis">
+          <div className="card kpi"><b>{mm(tot[A]?.main || 0)}</b><span>{label} {A}</span></div>
+          <div className="card kpi"><b>{mm(tot[B]?.main || 0)}</b><span>{label} {B}</span></div>
+          <div className="card kpi"><b>{pc(tot[B]?.main ? ((tot[A]?.main - tot[B].main) / tot[B].main) * 100 : null)}</b><span>Variación nominal {A} vs {B}</span></div>
+        </div>
+        <div className="card"><div style={{ height: 420 }}><ResponsiveContainer>
+          <BarChart data={cmp.slice(0, 12)} layout="vertical" margin={{ left: 20 }}>
+            <XAxis type="number" tickFormatter={mm} /><YAxis type="category" dataKey="name" width={220} tick={{ fontSize: 11 }} />
+            <Tooltip formatter={(x) => '$ ' + nf(x) + ' M'} /><Legend />
+            <Bar dataKey="b" name={B} fill="#74acdf" /><Bar dataKey="a" name={A} fill="#0b2239" />
+          </BarChart></ResponsiveContainer></div></div>
+        <div className="card scroll"><table><thead><tr><th>Categoría</th><th className="n">{B}</th><th className="n">{A}</th><th className="n">Δ M$</th><th className="n">Δ %</th></tr></thead>
+          <tbody>{cmp.slice(0, 100).map((r) => <tr key={r.name}><td>{r.name}</td><td className="n">{nf(r.b)}</td><td className="n">{nf(r.a)}</td><td className="n">{nf(r.d)}</td><td className="n">{pc(r.pct)}</td></tr>)}</tbody></table></div>
+      </>}
+
+      {ready && mode === 'Serie histórica' && <>
+        <div className="card"><b>Total por ejercicio</b><div style={{ height: 300 }}><ResponsiveContainer><LineChart data={serTot}>{axis}
+          <Line dataKey="Vigente" stroke="#74acdf" strokeWidth={2} /><Line dataKey={label} stroke="#0b2239" strokeWidth={2} /></LineChart></ResponsiveContainer></div></div>
+        <div className="card"><b>Cinco categorías principales ({label.toLowerCase()})</b><div style={{ height: 340 }}><ResponsiveContainer><LineChart data={serCat}>{axis}
+          {top5.map((n, i) => <Line key={n} dataKey={n.slice(0, 40)} stroke={COL[i]} strokeWidth={2} />)}</LineChart></ResponsiveContainer></div></div>
+        <div className="card scroll"><table><thead><tr><th>Categoría</th>{Y0.map((y) => <th key={y} className="n">{y}</th>)}</tr></thead>
+          <tbody>{names.slice(0, 60).map((n) => <tr key={n}><td>{n}</td>{Y0.map((y) => <td key={y} className="n">{by[n][y] ? nf(by[n][y].main) : '—'}</td>)}</tr>)}</tbody></table></div>
+      </>}
+
       {custom && <div className="card"><p className="mute">JSON con <code>ep</code> (recurso, credito, pef, transversal_financiero) y <code>body</code> (ver documentación de la API).</p>
         <textarea value={free} onChange={(e) => setFree(e.target.value)} /><p><button className="go" onClick={runFree}>Ejecutar</button></p></div>}
-      {rows.length > 0 && <div className="card scroll"><table><thead><tr>{cols.map((c) => <th key={c} className={isNaN(rows[0][c]) ? '' : 'n'}>{c}</th>)}</tr></thead>
-        <tbody>{rows.slice(0, 300).map((r, i) => <tr key={i}>{cols.map((c) => <td key={c} className={isNaN(r[c]) || r[c] === '' ? '' : 'n'}>{isNaN(r[c]) || r[c] === '' ? r[c] : nf(r[c])}</td>)}</tr>)}</tbody></table>
+      {(custom || mode === 'Un año') && rows.length > 0 && <div className="card scroll"><table><thead><tr>{cols.map((c) => <th key={c} className={isNum(c, rows[0][c]) ? 'n' : ''}>{c}</th>)}</tr></thead>
+        <tbody>{rows.slice(0, 300).map((r, i) => <tr key={i}>{cols.map((c) => <td key={c} className={isNum(c, r[c]) ? 'n' : ''}>{isNum(c, r[c]) ? nf(r[c]) : r[c]}</td>)}</tr>)}</tbody></table>
         <p className="mute">{rows.length} filas{rows.length > 300 && ' (se muestran 300)'}</p></div>}
     </main></>);
 }
