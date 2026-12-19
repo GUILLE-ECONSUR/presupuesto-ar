@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
 
 const Y = [2026, 2025, 2024, 2023, 2022, 2021, 2020];
-const G = ['credito_inicial', 'credito_vigente', 'credito_devengado'];
+const G = ['credito_presupuestado', 'credito_vigente', 'credito_devengado'];
 const R = ['recurso_inicial', 'recurso_vigente', 'recurso_ingresado_percibido'];
 // Vistas: endpoint + columnas. La última columna numérica "main" alimenta el gráfico.
 const VIEWS = {
@@ -16,12 +16,27 @@ const VIEWS = {
   'Gasto por inciso': { ep: 'credito', label: 'inciso_desc', cols: ['inciso_desc', ...G], main: G[2], plan: G[1] },
   'Transversal (etiquetas)': { ep: 'transversal_financiero', label: 'etiqueta_desc', cols: ['etiqueta_id', 'etiqueta_desc', 'credito_inicial_ponderado', 'credito_vigente_ponderado', 'credito_ejecutado_ponderado'], main: 'credito_ejecutado_ponderado', plan: 'credito_vigente_ponderado' },
 };
+// La API devuelve CSV si no se pide JSON; este parser cubre ambos casos.
+const csv = (t) => {
+  const out = []; let row = [], f = '', q = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q) { if (c === '"') { if (t[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(f); f = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && t[i + 1] === '\n') i++; row.push(f); f = ''; if (row.length > 1 || row[0]) out.push(row); row = []; }
+    else f += c;
+  }
+  if (f || row.length) { row.push(f); out.push(row); }
+  const [h, ...r] = out;
+  return r.map((x) => Object.fromEntries(h.map((k, j) => [k, x[j]])));
+};
 const nf = (v) => Number(v).toLocaleString('es-AR', { maximumFractionDigits: 0 });
-const mm = (v) => (Math.abs(v) >= 1e12 ? (v / 1e12).toFixed(2) + ' B' : (v / 1e6).toLocaleString('es-AR', { maximumFractionDigits: 0 }) + ' M');
+const mm = (v) => (Math.abs(v) >= 1e6 ? (v / 1e6).toLocaleString('es-AR', { maximumFractionDigits: 2 }) + ' B' : v.toLocaleString('es-AR', { maximumFractionDigits: 0 }) + ' M');
 const call = async (ep, body) => {
-  const r = await fetch('/api/' + ep, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const r = await fetch('/api/' + ep, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: 'json', ...body }) });
   const t = await r.text();
-  let d; try { d = JSON.parse(t); } catch { throw new Error(`HTTP ${r.status}: ${t.slice(0, 200)}`); }
+  let d; try { d = JSON.parse(t); } catch { if (!r.ok || !t.includes(',')) throw new Error(`HTTP ${r.status}: ${t.slice(0, 300)}`); d = csv(t); }
   if (!r.ok) throw new Error(d.error || d.message || `HTTP ${r.status}`);
   return Array.isArray(d) ? d : d.data || d.rows || d.result || [];
 };
@@ -65,7 +80,7 @@ export default function Home() {
   const custom = view === 'Consulta libre';
 
   return (<>
-    <header><h1>Presupuesto Nacional Argentino</h1><p>Recursos y gastos según Presupuesto Abierto · montos en pesos corrientes (M = millones, B = billones)</p></header>
+    <header><h1>Presupuesto Nacional Argentino</h1><p>Recursos y gastos según Presupuesto Abierto · montos en pesos corrientes (M = millones, B = billones; la API los informa en millones)</p></header>
     <main>
       <div className="bar">
         {Object.keys(VIEWS).map((k) => <button key={k} className="tab" aria-pressed={k === view} onClick={() => setView(k)}>{k}</button>)}
@@ -83,7 +98,7 @@ export default function Home() {
         <div className="card"><div style={{ height: 420 }}><ResponsiveContainer>
           <BarChart data={data.slice(0, 12)} layout="vertical" margin={{ left: 20 }}>
             <XAxis type="number" tickFormatter={mm} /><YAxis type="category" dataKey="name" width={220} tick={{ fontSize: 11 }} />
-            <Tooltip formatter={(x) => '$ ' + nf(x)} />
+            <Tooltip formatter={(x) => '$ ' + nf(x) + ' M'} />
             <Bar dataKey="plan" name="Vigente" fill="#c9d8e8" /><Bar dataKey="main" name={v.ep === 'recurso' ? 'Percibido' : 'Devengado'} fill="#0b2239" />
           </BarChart></ResponsiveContainer></div></div>
       </>}
