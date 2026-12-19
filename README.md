@@ -15,3 +15,6 @@ npm run dev
 
 El token vive solo en el servidor (`app/api/[endpoint]/route.js` hace de proxy). No lo commitees.
 Para agregar vistas, editá el objeto `VIEWS` en `app/page.js`.
+
+## Ajuste por inflación
+`data/serie_ipc_divisiones_app_ppto_nac.csv` se convierte a `public/ipc.json` con `scripts/build-ipc.mjs` (corre solo en `dev` y `build`). Para actualizar el IPC, reemplazá el CSV y volvé a desplegar. Método: factor = promedio anual del índice en el año base / promedio anual del índice en el año del dato.

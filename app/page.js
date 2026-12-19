@@ -50,6 +50,11 @@ export default function Home() {
   const [year, setYear] = useState(2025);
   const [year2, setYear2] = useState(2024);
   const [from, setFrom] = useState(2019);
+  const [adj, setAdj] = useState('Pesos corrientes');
+  const [idxCode, setIdxCode] = useState('0');
+  const [idxReg, setIdxReg] = useState('Nacional');
+  const [baseYear, setBaseYear] = useState(2025);
+  const [ipc, setIpc] = useState(null);
   const [rows, setRows] = useState([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -59,6 +64,16 @@ export default function Home() {
   const label = v.ep === 'recurso' ? 'Percibido' : 'Devengado';
   const ys = mode === 'Un año' ? [year] : mode === 'Comparar' ? [year, year2] : Array.from({ length: 2026 - from + 1 }, (_, i) => from + i);
 
+  useEffect(() => { fetch('/ipc.json').then((r) => r.json()).then(setIpc).catch(() => setErr('No se pudo cargar el IPC (/ipc.json)')); }, []);
+  const real = adj === 'Pesos constantes';
+  // Promedio anual del índice elegido; factor = índice(base) / índice(año)
+  const avg = (y) => {
+    const s = ipc?.series[`${idxReg}|${idxCode}`]; if (!s) return null;
+    const x = ipc.periods.map((q, i) => (q.startsWith(String(y)) ? s[i] : null)).filter((n) => n != null);
+    return x.length ? x.reduce((a, b) => a + b, 0) / x.length : null;
+  };
+  const fac = (y) => { if (!real) return 1; const a = avg(y), b = avg(baseYear); return a && b ? b / a : NaN; };
+  const unit = real ? `M$ de ${baseYear}` : 'M$ corrientes';
   useEffect(() => {
     if (custom) return;
     let off = false;
@@ -76,7 +91,7 @@ export default function Home() {
     const by = {}, tot = {};
     rows.forEach((r) => {
       const k = r[v.label] ?? '—', y = String(r.ejercicio_presupuestario ?? year);
-      const m = Number(r[v.main]) || 0, p = Number(r[v.plan]) || 0;
+      const f = fac(y), m = (Number(r[v.main]) || 0) * f, p = (Number(r[v.plan]) || 0) * f;
       by[k] = by[k] || {}; by[k][y] = by[k][y] || { main: 0, plan: 0 };
       by[k][y].main += m; by[k][y].plan += p;
       tot[y] = tot[y] || { main: 0, plan: 0 }; tot[y].main += m; tot[y].plan += p;
@@ -84,7 +99,7 @@ export default function Home() {
     
     const names = Object.keys(by).sort((a, b) => Math.max(...Object.values(by[b]).map((x) => x.main)) - Math.max(...Object.values(by[a]).map((x) => x.main)));
     return { by, tot, names };
-  }, [rows, v]);
+  }, [rows, v, adj, idxCode, idxReg, baseYear, ipc]);
 
   const runFree = async () => {
     setBusy(true); setErr('');
@@ -98,13 +113,13 @@ export default function Home() {
   const top5 = names.slice(0, 5);
   const serTot = Y0.map((y) => ({ y, Vigente: tot[y]?.plan || 0, [label]: tot[y]?.main || 0 }));
   const serCat = Y0.map((y) => Object.fromEntries([['y', y], ...top5.map((n) => [n.slice(0, 40), by[n]?.[y]?.main || 0])]));
-  const ready = !custom && !busy && names.length > 0;
+  const ready = !custom && !busy && names.length > 0 && (!real || ipc);
   const cols = rows[0] ? Object.keys(rows[0]) : [];
   const Sel = ({ val, set }) => <select value={val} onChange={(e) => set(+e.target.value)}>{Y.map((y) => <option key={y}>{y}</option>)}</select>;
-  const axis = <><XAxis dataKey="y" /><YAxis tickFormatter={mm} width={70} /><Tooltip formatter={(x) => '$ ' + nf(x) + ' M'} /><Legend /></>;
+  const axis = <><XAxis dataKey="y" /><YAxis tickFormatter={mm} width={70} /><Tooltip formatter={(x) => nf(x) + ' ' + unit} /><Legend /></>;
 
   return (<>
-    <header><h1>Presupuesto Nacional Argentino</h1><p>Recursos y gastos según Presupuesto Abierto · pesos corrientes (sin ajustar por inflación) · M = millones, B = billones</p></header>
+    <header><h1>Presupuesto Nacional Argentino</h1><p>Recursos y gastos según Presupuesto Abierto · M = millones, B = billones de pesos</p></header>
     <main>
       <div className="bar">
         {Object.keys(VIEWS).map((k) => <button key={k} className="tab" aria-pressed={k === view} onClick={() => setView(k)}>{k}</button>)}
@@ -116,6 +131,18 @@ export default function Home() {
         {mode === 'Comparar' && <><span className="mute">vs</span><Sel val={year2} set={setYear2} /></>}
         {mode === 'Serie histórica' && <><span className="mute">desde</span><Sel val={from} set={setFrom} /></>}
       </div>}
+      {!custom && <div className="bar">
+        <select value={adj} onChange={(e) => setAdj(e.target.value)} aria-label="Ajuste por inflación"><option>Pesos corrientes</option><option>Pesos constantes</option></select>
+        {real && <>
+          <span className="mute">IPC</span>
+          <select value={idxReg} onChange={(e) => setIdxReg(e.target.value)}>{ipc?.regions.map((g) => <option key={g}>{g}</option>)}</select>
+          <select value={idxCode} onChange={(e) => setIdxCode(e.target.value)}>
+            {[...new Set(ipc?.codes.map((c) => c.group))].map((g) => <optgroup key={g} label={g}>{ipc.codes.filter((c) => c.group === g).map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}</optgroup>)}
+          </select>
+          <span className="mute">a precios de</span><Sel val={baseYear} set={setBaseYear} />
+        </>}
+      </div>}
+      {!custom && <p className="mute">Montos en {unit}.{real && ipc && !ipc.periods.at(-1).endsWith('12') && ` El IPC llega a ${ipc.periods.at(-1).replace(/(\d{4})(\d\d)/, '$2/$1')}: el último año usa el promedio de los meses disponibles.`}</p>}
       {busy && <p className="mute">Cargando…</p>}
       {err && <p className="err">{err}</p>}
 
@@ -128,7 +155,7 @@ export default function Home() {
         <div className="card"><div style={{ height: 420 }}><ResponsiveContainer>
           <BarChart data={names.slice(0, 12).map((n) => ({ name: n, plan: by[n][A]?.plan, main: by[n][A]?.main }))} layout="vertical" margin={{ left: 20 }}>
             <XAxis type="number" tickFormatter={mm} /><YAxis type="category" dataKey="name" width={220} tick={{ fontSize: 11 }} />
-            <Tooltip formatter={(x) => '$ ' + nf(x) + ' M'} />
+            <Tooltip formatter={(x) => nf(x) + ' ' + unit} />
             <Bar dataKey="plan" name="Vigente" fill="#c9d8e8" /><Bar dataKey="main" name={label} fill="#0b2239" />
           </BarChart></ResponsiveContainer></div></div>
       </>}
@@ -137,12 +164,12 @@ export default function Home() {
         <div className="kpis">
           <div className="card kpi"><b>{mm(tot[A]?.main || 0)}</b><span>{label} {A}</span></div>
           <div className="card kpi"><b>{mm(tot[B]?.main || 0)}</b><span>{label} {B}</span></div>
-          <div className="card kpi"><b>{pc(tot[B]?.main ? ((tot[A]?.main - tot[B].main) / tot[B].main) * 100 : null)}</b><span>Variación nominal {A} vs {B}</span></div>
+          <div className="card kpi"><b>{pc(tot[B]?.main ? ((tot[A]?.main - tot[B].main) / tot[B].main) * 100 : null)}</b><span>Variación {real ? 'real' : 'nominal'} {A} vs {B}</span></div>
         </div>
         <div className="card"><div style={{ height: 420 }}><ResponsiveContainer>
           <BarChart data={cmp.slice(0, 12)} layout="vertical" margin={{ left: 20 }}>
             <XAxis type="number" tickFormatter={mm} /><YAxis type="category" dataKey="name" width={220} tick={{ fontSize: 11 }} />
-            <Tooltip formatter={(x) => '$ ' + nf(x) + ' M'} /><Legend />
+            <Tooltip formatter={(x) => nf(x) + ' ' + unit} /><Legend />
             <Bar dataKey="b" name={B} fill="#74acdf" /><Bar dataKey="a" name={A} fill="#0b2239" />
           </BarChart></ResponsiveContainer></div></div>
         <div className="card scroll"><table><thead><tr><th>Categoría</th><th className="n">{B}</th><th className="n">{A}</th><th className="n">Δ M$</th><th className="n">Δ %</th></tr></thead>
@@ -161,7 +188,7 @@ export default function Home() {
       {custom && <div className="card"><p className="mute">JSON con <code>ep</code> (recurso, credito, pef, transversal_financiero) y <code>body</code> (ver documentación de la API).</p>
         <textarea value={free} onChange={(e) => setFree(e.target.value)} /><p><button className="go" onClick={runFree}>Ejecutar</button></p></div>}
       {(custom || mode === 'Un año') && rows.length > 0 && <div className="card scroll"><table><thead><tr>{cols.map((c) => <th key={c} className={isNum(c, rows[0][c]) ? 'n' : ''}>{c}</th>)}</tr></thead>
-        <tbody>{rows.slice(0, 300).map((r, i) => <tr key={i}>{cols.map((c) => <td key={c} className={isNum(c, r[c]) ? 'n' : ''}>{isNum(c, r[c]) ? nf(r[c]) : r[c]}</td>)}</tr>)}</tbody></table>
+        <tbody>{rows.slice(0, 300).map((r, i) => <tr key={i}>{cols.map((c) => <td key={c} className={isNum(c, r[c]) ? 'n' : ''}>{isNum(c, r[c]) ? nf(!custom && /^(credito|recurso)_/.test(c) ? r[c] * fac(year) : r[c]) : r[c]}</td>)}</tr>)}</tbody></table>
         <p className="mute">{rows.length} filas{rows.length > 300 && ' (se muestran 300)'}</p></div>}
     </main></>);
 }

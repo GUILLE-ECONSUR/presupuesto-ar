@@ -1,1 +1,18 @@
-{"name":"presupuesto-ar","version":"1.0.0","private":true,"scripts":{"dev":"next dev","build":"next build","start":"next start"},"dependencies":{"next":"14.2.15","react":"18.3.1","react-dom":"18.3.1","recharts":"2.12.7"}}
+{
+ "name": "presupuesto-ar",
+ "version": "1.0.0",
+ "private": true,
+ "scripts": {
+  "dev": "next dev",
+  "build": "next build",
+  "start": "next start",
+  "predev": "node scripts/build-ipc.mjs",
+  "prebuild": "node scripts/build-ipc.mjs"
+ },
+ "dependencies": {
+  "next": "14.2.15",
+  "react": "18.3.1",
+  "react-dom": "18.3.1",
+  "recharts": "2.12.7"
+ }
+}
