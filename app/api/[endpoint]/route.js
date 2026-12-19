@@ -1,4 +1,5 @@
 // Proxy servidor: el token nunca llega al navegador.
+export const maxDuration = 60;
 const OK = ['credito', 'recurso', 'pef', 'transversal_financiero'];
 const BASE = 'https://www.presupuestoabierto.gob.ar/api/v1';
 

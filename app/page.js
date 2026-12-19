@@ -39,9 +39,30 @@ const mm = (v) => (Math.abs(v) >= 1e6 ? (v / 1e6).toLocaleString('es-AR', { maxi
 const call = async (ep, body) => {
   const r = await fetch('/api/' + ep, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const t = await r.text();
-  let d; try { d = JSON.parse(t); } catch { if (!r.ok || !t.includes(',')) throw new Error(`HTTP ${r.status}: ${t.slice(0, 300)}`); d = csv(t); }
+  let d; try { d = JSON.parse(t); } catch { if (!r.ok || !t.includes(',')) throw new Error(`HTTP ${r.status}: ${t.includes('<html') ? 'la API tardó demasiado en responder' : t.slice(0, 300)}`); d = csv(t); }
   if (!r.ok) throw new Error(d.error || d.message || `HTTP ${r.status}`);
   return Array.isArray(d) ? d : d.data || d.rows || d.result || [];
+};
+
+// Una consulta por ejercicio (3 en paralelo, con reintentos): evita los 504 de la API en consultas grandes.
+const callYears = async (ep, body, years, tick) => {
+  const rows = [], failed = []; let i = 0, done = 0, msg = '';
+  const one = async (y) => {
+    for (let a = 0; a < 3; a++) {
+      try { return await call(ep, { ...body, ejercicios: [y] }); }
+      catch (e) { msg = e.message; if (!/HTTP 50\d/.test(msg)) break; }
+    }
+    throw new Error(msg);
+  };
+  const worker = async () => {
+    while (i < years.length) {
+      const y = years[i++];
+      try { rows.push(...(await one(y))); } catch { failed.push(y); }
+      tick(++done);
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  return { rows, failed, msg };
 };
 
 export default function Home() {
@@ -55,6 +76,9 @@ export default function Home() {
   const [idxReg, setIdxReg] = useState('Nacional');
   const [baseYear, setBaseYear] = useState(2025);
   const [ipc, setIpc] = useState(null);
+  const [warn, setWarn] = useState('');
+  const [prog, setProg] = useState('');
+  const [focus, setFocus] = useState('');
   const [rows, setRows] = useState([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -77,11 +101,17 @@ export default function Home() {
   useEffect(() => {
     if (custom) return;
     let off = false;
-    setBusy(true); setErr('');
-    const cols = mode === 'Un año' ? v.cols : ['ejercicio_presupuestario', v.label, v.plan, v.main];
-    call(v.ep, { title: view, ejercicios: ys, columns: cols })
-      .then((d) => !off && setRows(d))
-      .catch((e) => !off && (setErr(e.message), setRows([])))
+    setRows([]); setErr(''); setWarn(''); setProg('');
+    if (mode === 'Mensual' && !['recurso', 'credito'].includes(v.ep)) { setErr('Esta vista no tiene detalle mensual en la API (solo recursos y gasto).'); return; }
+    setBusy(true);
+    const cols = mode === 'Un año' ? v.cols : mode === 'Mensual' ? ['impacto_presupuestario_anio', 'impacto_presupuestario_mes', v.label, v.main] : ['ejercicio_presupuestario', v.label, v.plan, v.main];
+    callYears(v.ep, { title: view, columns: cols }, ys, (n) => !off && setProg(`${n}/${ys.length} ejercicios`))
+      .then(({ rows, failed, msg }) => {
+        if (off) return;
+        setRows(rows);
+        if (failed.length === ys.length) setErr(msg);
+        else if (failed.length) setWarn(`No se pudieron cargar los ejercicios ${failed.sort().join(', ')} (${msg}). Se muestran los demás; reintentá cambiando de vista.`);
+      })
       .finally(() => !off && setBusy(false));
     return () => { off = true; };
   }, [view, mode, year, year2, from]);
@@ -89,6 +119,7 @@ export default function Home() {
   // Agrega por categoría y ejercicio: by[nombre][año] = {main, plan}
   const { by, tot, names } = useMemo(() => {
     const by = {}, tot = {};
+    if (mode === 'Mensual') return { by, tot, names: [] };
     rows.forEach((r) => {
       const k = r[v.label] ?? '—', y = String(r.ejercicio_presupuestario ?? year);
       const f = fac(y), m = (Number(r[v.main]) || 0) * f, p = (Number(r[v.plan]) || 0) * f;
@@ -100,6 +131,25 @@ export default function Home() {
     const names = Object.keys(by).sort((a, b) => Math.max(...Object.values(by[b]).map((x) => x.main)) - Math.max(...Object.values(by[a]).map((x) => x.main)));
     return { by, tot, names };
   }, [rows, v, adj, idxCode, idxReg, baseYear, ipc]);
+
+  // Serie mensual: factor = promedio anual del índice en el año base / índice del mes
+  const mon = useMemo(() => {
+    if (mode !== 'Mensual') return null;
+    const s = ipc?.series[`${idxReg}|${idxCode}`], b = avg(baseYear), cat = {}, tot = {};
+    rows.forEach((r) => {
+      const q = `${r.impacto_presupuestario_anio}${String(r.impacto_presupuestario_mes).padStart(2, '0')}`;
+      const iv = s?.[ipc.periods.indexOf(q)];
+      if (ipc && iv == null) return; // mes sin IPC (p. ej. el último, aún no publicado)
+      const n = Number(r[v.main]) || 0, rl = iv && b ? (n * b) / iv : 0, k = r[v.label] ?? '—';
+      cat[k] = cat[k] || {}; cat[k][q] = cat[k][q] || { n: 0, r: 0 }; cat[k][q].n += n; cat[k][q].r += rl;
+      tot[q] = tot[q] || { n: 0, r: 0 }; tot[q].n += n; tot[q].r += rl;
+    });
+    const periods = Object.keys(tot).sort();
+    const cats = Object.keys(cat).sort((x, y) => Object.values(cat[y]).reduce((a, c) => a + c.n, 0) - Object.values(cat[x]).reduce((a, c) => a + c.n, 0));
+    return { periods, cats, cat, tot };
+  }, [rows, v, mode, idxCode, idxReg, baseYear, ipc]);
+  const ql = (q) => `${q.slice(0, 4)}-${q.slice(4)}`;
+  const rk = `Real (M$ de ${baseYear})`;
 
   const runFree = async () => {
     setBusy(true); setErr('');
@@ -113,7 +163,8 @@ export default function Home() {
   const top5 = names.slice(0, 5);
   const serTot = Y0.map((y) => ({ y, Vigente: tot[y]?.plan || 0, [label]: tot[y]?.main || 0 }));
   const serCat = Y0.map((y) => Object.fromEntries([['y', y], ...top5.map((n) => [n.slice(0, 40), by[n]?.[y]?.main || 0])]));
-  const ready = !custom && !busy && names.length > 0 && (!real || ipc);
+  const ready = !custom && !busy && mode !== 'Mensual' && names.length > 0 && (!real || ipc);
+  const readyM = !custom && !busy && mode === 'Mensual' && mon && mon.periods.length > 0 && ipc;
   const cols = rows[0] ? Object.keys(rows[0]) : [];
   const Sel = ({ val, set }) => <select value={val} onChange={(e) => set(+e.target.value)}>{Y.map((y) => <option key={y}>{y}</option>)}</select>;
   const axis = <><XAxis dataKey="y" /><YAxis tickFormatter={mm} width={70} /><Tooltip formatter={(x) => nf(x) + ' ' + unit} /><Legend /></>;
@@ -126,10 +177,10 @@ export default function Home() {
         <button className="tab" aria-pressed={custom} onClick={() => setView('Consulta libre')}>Consulta libre</button>
       </div>
       {!custom && <div className="bar">
-        {['Un año', 'Comparar', 'Serie histórica'].map((m) => <button key={m} className="tab" aria-pressed={m === mode} onClick={() => setMode(m)}>{m}</button>)}
-        {mode !== 'Serie histórica' && <Sel val={year} set={setYear} />}
+        {['Un año', 'Comparar', 'Serie histórica', 'Mensual'].map((m) => <button key={m} className="tab" aria-pressed={m === mode} onClick={() => { setMode(m); if (m === 'Mensual') setAdj('Pesos constantes'); }}>{m}</button>)}
+        {!['Serie histórica', 'Mensual'].includes(mode) && <Sel val={year} set={setYear} />}
         {mode === 'Comparar' && <><span className="mute">vs</span><Sel val={year2} set={setYear2} /></>}
-        {mode === 'Serie histórica' && <><span className="mute">desde</span><Sel val={from} set={setFrom} /></>}
+        {['Serie histórica', 'Mensual'].includes(mode) && <><span className="mute">desde</span><Sel val={from} set={setFrom} /></>}
       </div>}
       {!custom && <div className="bar">
         <select value={adj} onChange={(e) => setAdj(e.target.value)} aria-label="Ajuste por inflación"><option>Pesos corrientes</option><option>Pesos constantes</option></select>
@@ -143,7 +194,8 @@ export default function Home() {
         </>}
       </div>}
       {!custom && <p className="mute">Montos en {unit}.{real && ipc && !ipc.periods.at(-1).endsWith('12') && ` El IPC llega a ${ipc.periods.at(-1).replace(/(\d{4})(\d\d)/, '$2/$1')}: el último año usa el promedio de los meses disponibles.`}</p>}
-      {busy && <p className="mute">Cargando…</p>}
+      {busy && <p className="mute">Cargando… {prog}</p>}
+      {warn && <p className="err">{warn}</p>}
       {err && <p className="err">{err}</p>}
 
       {ready && mode === 'Un año' && <>
@@ -184,6 +236,25 @@ export default function Home() {
         <div className="card scroll"><table><thead><tr><th>Categoría</th>{Y0.map((y) => <th key={y} className="n">{y}</th>)}</tr></thead>
           <tbody>{names.slice(0, 60).map((n) => <tr key={n}><td>{n}</td>{Y0.map((y) => <td key={y} className="n">{by[n][y] ? nf(by[n][y].main) : '—'}</td>)}</tr>)}</tbody></table></div>
       </>}
+
+      {readyM && (() => {
+        const sel = focus && mon.cat[focus] ? focus : '';
+        const dTot = mon.periods.map((q) => ({ y: ql(q), Nominal: mon.tot[q].n, [rk]: mon.tot[q].r }));
+        const top = mon.cats.slice(0, 5);
+        const dCat = mon.periods.map((q) => sel
+          ? { y: ql(q), Nominal: mon.cat[sel][q]?.n || 0, [rk]: mon.cat[sel][q]?.r || 0 }
+          : Object.fromEntries([['y', ql(q)], ...top.map((n) => [n.slice(0, 40), mon.cat[n][q]?.[real ? 'r' : 'n'] || 0])]));
+        return <>
+          <div className="card"><b>Total mensual: {label.toLowerCase()} nominal vs. real</b><div style={{ height: 320 }}><ResponsiveContainer><LineChart data={dTot}>{axis}
+            <Line dot={false} dataKey="Nominal" stroke="#74acdf" strokeWidth={2} /><Line dot={false} dataKey={rk} stroke="#0b2239" strokeWidth={2} /></LineChart></ResponsiveContainer></div></div>
+          <div className="card"><div className="bar"><b>Por categoría</b>
+            <select value={sel} onChange={(e) => setFocus(e.target.value)}><option value="">Cinco principales ({real ? 'real' : 'nominal'})</option>{mon.cats.map((n) => <option key={n}>{n}</option>)}</select></div>
+            <div style={{ height: 340 }}><ResponsiveContainer><LineChart data={dCat}>{axis}
+              {sel ? <><Line dot={false} dataKey="Nominal" stroke="#74acdf" strokeWidth={2} /><Line dot={false} dataKey={rk} stroke="#0b2239" strokeWidth={2} /></>
+                : top.map((n, i) => <Line dot={false} key={n} dataKey={n.slice(0, 40)} stroke={COL[i]} strokeWidth={2} />)}</LineChart></ResponsiveContainer></div></div>
+          <p className="mute">Flujo mensual según el mes de impacto presupuestario ({label.toLowerCase()}). Los meses sin IPC publicado se omiten.</p>
+        </>;
+      })()}
 
       {custom && <div className="card"><p className="mute">JSON con <code>ep</code> (recurso, credito, pef, transversal_financiero) y <code>body</code> (ver documentación de la API).</p>
         <textarea value={free} onChange={(e) => setFree(e.target.value)} /><p><button className="go" onClick={runFree}>Ejecutar</button></p></div>}
